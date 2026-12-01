@@ -1,38 +1,75 @@
 package com.harit.botlab;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import org.junit.jupiter.api.Test;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.hamcrest.Matchers;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.ui.ConcurrentModel;
 import org.springframework.web.context.WebApplicationContext;
+import org.springframework.web.servlet.view.InternalResourceViewResolver;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.flagsmith.FlagsmithClient;
 import com.flagsmith.models.Flags;
+import com.harit.botlab.CursorMotionScorer.PointerSample;
+import com.harit.botlab.CursorMotionScorer.ScorerResult;
+import com.harit.botlab.FlagService.FlagResolution;
+import com.harit.botlab.ImageChallengeService.ImageChallenge;
+import com.harit.botlab.ImageChallengeService.Tile;
 
 import jakarta.servlet.http.Cookie;
 
 @SpringBootTest
 class BotlabApplicationTests {
 
+	@TempDir
+	static Path tempDir;
+
+	@DynamicPropertySource
+	static void overrideProperties(DynamicPropertyRegistry registry) {
+		registry.add("botlab.outcomes-file", () -> tempDir.resolve("outcomes.jsonl").toString());
+	}
+
 	@Autowired
 	private WebApplicationContext context;
 
 	@Autowired
 	private FlagsmithClient flagsmithClient;
+
+	@Autowired
+	private VisitorSessionService sessionService;
+
+	@Autowired
+	private ImageChallengeService imageChallengeService;
+
+	@Autowired
+	private CursorMotionScorer cursorMotionScorer;
 
 	@Test
 	void contextLoadsAndRoutesWorkWithFallback() throws Exception {
@@ -41,36 +78,38 @@ class BotlabApplicationTests {
 
 		mockMvc.perform(get("/"))
 				.andExpect(status().isOk())
-				.andExpect(content().string(org.hamcrest.Matchers.containsString("Bot-Defense Lab")))
-				.andExpect(content().string(org.hamcrest.Matchers.containsString("/check")));
+				.andExpect(content().string(Matchers.containsString("Bot-Defense Lab")))
+				.andExpect(content().string(Matchers.containsString("/check")));
 
 		MvcResult checkResult = mockMvc.perform(get("/check"))
 				.andExpect(status().isOk())
-				.andExpect(header().string(HttpHeaders.SET_COOKIE, org.hamcrest.Matchers.allOf(
-						org.hamcrest.Matchers.containsString("visitor_id="),
-						org.hamcrest.Matchers.containsString("Path=/"),
-						org.hamcrest.Matchers.containsString("Max-Age=31536000"),
-						org.hamcrest.Matchers.containsString("HttpOnly"),
-						org.hamcrest.Matchers.containsString("SameSite=Lax")
+				.andExpect(header().string(HttpHeaders.SET_COOKIE, Matchers.allOf(
+						Matchers.containsString("visitor_id="),
+						Matchers.containsString("Path=/"),
+						Matchers.containsString("Max-Age=31536000"),
+						Matchers.containsString("HttpOnly"),
+						Matchers.containsString("SameSite=Lax")
 				)))
-				.andExpect(content().string(org.hamcrest.Matchers.containsString("Check type: <strong>image_click</strong>")))
+				.andExpect(content().string(Matchers.containsString("Check type: <strong>image_click</strong>")))
+				.andExpect(content().string(Matchers.containsString("Source: <strong>fallback</strong>")))
 				.andReturn();
 
 		String setCookie = checkResult.getResponse().getHeader(HttpHeaders.SET_COOKIE);
 		String visitorId = setCookie.substring("visitor_id=".length(), setCookie.indexOf(';'));
-		assertThat(checkResult.getResponse().getContentAsString()).contains(visitorId);
+		// Non-sim profile must never render data-answer in the image check HTML
+		assertThat(checkResult.getResponse().getContentAsString()).doesNotContain("data-answer");
 
 		mockMvc.perform(get("/check").cookie(new Cookie("visitor_id", visitorId)))
 				.andExpect(status().isOk())
 				.andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE))
-				.andExpect(content().string(org.hamcrest.Matchers.containsString(visitorId)));
+				.andExpect(content().string(Matchers.containsString(visitorId)));
 
 		mockMvc.perform(get("/thanks")).andExpect(status().isOk());
 		mockMvc.perform(get("/blocked")).andExpect(status().isOk());
 	}
 
 	@Test
-	void flagsmithJackson2ParsingAndVariantSelectionWork() throws Exception {
+	void flagServiceResolvesFlagsmithVariantAndSource() throws Exception {
 		String apiJson = """
 				[
 				  {
@@ -86,7 +125,14 @@ class BotlabApplicationTests {
 		FlagsmithClient mockClient = mock(FlagsmithClient.class);
 		when(mockClient.getIdentityFlags("abc-123")).thenReturn(flags);
 
-		PageController controller = new PageController(mockClient, "ser.dummy-for-test");
+		FlagService flagService = new FlagService(mockClient, "ser.dummy-for-test");
+		PageController controller = new PageController(
+				flagService,
+				sessionService,
+				imageChallengeService,
+				cursorMotionScorer,
+				new MockEnvironment(),
+				false);
 		ConcurrentModel model = new ConcurrentModel();
 		MockHttpServletResponse response = new MockHttpServletResponse();
 
@@ -94,6 +140,289 @@ class BotlabApplicationTests {
 		assertThat(view).isEqualTo("check");
 		assertThat(model.getAttribute("visitorId")).isEqualTo("abc-123");
 		assertThat(model.getAttribute("checkType")).isEqualTo("cursor_motion");
+		assertThat(model.getAttribute("source")).isEqualTo(FlagService.SOURCE_FLAGSMITH);
+	}
+
+	@Test
+	void flagServiceFallsBackGracefullyOnFailureOrNullValue() throws Exception {
+		FlagsmithClient mockClient = mock(FlagsmithClient.class);
+		when(mockClient.getIdentityFlags("err-1")).thenThrow(new RuntimeException("network down"));
+
+		FlagService errorService = new FlagService(mockClient, "ser.dummy-for-test");
+		FlagResolution errorResolution = errorService.resolveBotCheck("err-1");
+		assertThat(errorResolution).isEqualTo(new FlagResolution("image_click", FlagService.SOURCE_FALLBACK));
+		assertThat(errorResolution.isFromFlagsmith()).isFalse();
+
+		String nullValueJson = """
+				[
+				  {
+				    "feature": { "id": 1, "name": "bot_check", "type": "MULTIVARIATE" },
+				    "enabled": true,
+				    "feature_state_value": null
+				  }
+				]
+				""";
+		JsonNode node = new ObjectMapper().readTree(nullValueJson);
+		Flags flags = Flags.fromApiFlags(node, null, null);
+		when(mockClient.getIdentityFlags("null-1")).thenReturn(flags);
+
+		FlagResolution nullResolution = errorService.resolveBotCheck("null-1");
+		assertThat(nullResolution).isEqualTo(new FlagResolution("image_click", FlagService.SOURCE_FALLBACK));
+	}
+
+	@Test
+	void imageChallengeGeneratesAndVerifiesExactTargets() {
+		ImageChallenge challenge = imageChallengeService.createChallenge();
+		assertThat(challenge.tiles()).hasSize(9);
+
+		List<Integer> expectedSlots = challenge.tiles().stream()
+				.filter(tile -> challenge.targetCategory().equals(tile.category()))
+				.map(Tile::slot)
+				.toList();
+		assertThat(expectedSlots).hasSize(3);
+		assertThat(imageChallengeService.verifySelection(challenge, expectedSlots)).isTrue();
+		assertThat(imageChallengeService.verifySelection(challenge, expectedSlots.subList(0, 2))).isFalse();
+
+		int wrongSlot = challenge.tiles().stream()
+				.filter(tile -> !challenge.targetCategory().equals(tile.category()))
+				.map(Tile::slot)
+				.findFirst()
+				.orElseThrow();
+		List<Integer> withExtra = new ArrayList<>(expectedSlots);
+		withExtra.add(wrongSlot);
+		assertThat(imageChallengeService.verifySelection(challenge, withExtra)).isFalse();
+	}
+
+	@Test
+	void cursorMotionScorerSeparatesStraightConstantBotFromHumanCurve() {
+		List<PointerSample> straightBot = new ArrayList<>();
+		for (int i = 0; i <= 25; i++) {
+			straightBot.add(new PointerSample(100 + i * 12.0, 200.0, i * 20L, "pointermove"));
+		}
+		ScorerResult botResult = cursorMotionScorer.evaluate(straightBot);
+		assertThat(botResult.human()).isFalse();
+		assertThat(botResult.reason()).isEqualTo("straight_line_motion");
+
+		List<PointerSample> humanCurve = new ArrayList<>();
+		long t = 0;
+		double[] dts = {14, 18, 25, 16, 62, 22, 15, 19, 85, 24, 17, 15, 52, 28, 36, 48};
+		for (int i = 0; i < dts.length; i++) {
+			t += (long) dts[i];
+			double progress = (double) i / (dts.length - 1);
+			double x = 80 + 280 * progress + Math.sin(progress * Math.PI * 2) * 24;
+			double y = 180 + Math.sin(progress * Math.PI) * 55 + (i % 3) * 4;
+			humanCurve.add(new PointerSample(x, y, t, "pointermove"));
+		}
+		ScorerResult humanResult = cursorMotionScorer.evaluate(humanCurve);
+		assertThat(humanResult.human()).isTrue();
+		assertThat(humanResult.score()).isGreaterThanOrEqualTo(CursorMotionScorer.PASS_SCORE_THRESHOLD);
+	}
+
+	@Test
+	void imageCheckEnforcesOneAttemptLogsOutcomeAndDevResetIsDisabledByDefault() throws Exception {
+		MockMvc mockMvc = MockMvcBuilders.webAppContextSetup(context).build();
+
+		MvcResult checkResult = mockMvc.perform(get("/check"))
+				.andExpect(status().isOk())
+				.andReturn();
+		String setCookie = checkResult.getResponse().getHeader(HttpHeaders.SET_COOKIE);
+		String visitorId = setCookie.substring("visitor_id=".length(), setCookie.indexOf(';'));
+		Cookie cookie = new Cookie("visitor_id", visitorId);
+
+		mockMvc.perform(get("/check/tile/0").cookie(cookie))
+				.andExpect(status().isOk())
+				.andExpect(content().contentType("image/svg+xml"));
+
+		ImageChallenge challenge = sessionService.getAttempt(visitorId).getImageChallenge();
+		List<Integer> wrongSlots = challenge.tiles().stream()
+				.filter(tile -> !challenge.targetCategory().equals(tile.category()))
+				.map(Tile::slot)
+				.limit(2)
+				.toList();
+
+		String payload = new ObjectMapper().writeValueAsString(new PageController.ImageVerifyRequest(wrongSlots));
+		mockMvc.perform(post("/check/image")
+						.cookie(cookie)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(payload))
+				.andExpect(status().isOk())
+				.andExpect(content().string(Matchers.containsString("\"passed\":false")))
+				.andExpect(content().string(Matchers.containsString("\"redirectUrl\":\"/blocked\"")));
+
+		// Revisiting /check redirects straight to /blocked and second POST cannot retry
+		mockMvc.perform(get("/check").cookie(cookie))
+				.andExpect(status().is3xxRedirection())
+				.andExpect(redirectedUrl("/blocked"));
+
+		mockMvc.perform(post("/check/image")
+						.cookie(cookie)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(payload))
+				.andExpect(status().isOk())
+				.andExpect(content().string(Matchers.containsString("\"alreadyCompleted\":true")))
+				.andExpect(content().string(Matchers.containsString("\"passed\":false")));
+
+		Path logFile = tempDir.resolve("outcomes.jsonl");
+		assertThat(Files.exists(logFile)).isTrue();
+		String logContent = Files.readString(logFile);
+		assertThat(logContent).contains(visitorId).contains("\"outcome\":\"failed\"");
+
+		// Verify all required Layer 3 outcome schema fields exist on the logged JSON line
+		String matchingLine = Files.readAllLines(logFile).stream()
+				.filter(line -> line.contains(visitorId))
+				.findFirst()
+				.orElseThrow();
+		JsonNode logJson = new ObjectMapper().readTree(matchingLine);
+		assertThat(logJson.has("visitorId")).isTrue();
+		assertThat(logJson.get("flagValue").asText()).isEqualTo("image_click");
+		assertThat(logJson.get("outcome").asText()).isEqualTo("failed");
+		assertThat(logJson.get("failReason").asText()).isEqualTo("wrong_image_selection");
+		assertThat(logJson.get("durationMs").asLong()).isGreaterThanOrEqualTo(0L);
+		assertThat(logJson.get("actor").isNull()).isTrue();
+		assertThat(logJson.get("correctDecision").isNull()).isTrue();
+		assertThat(logJson.get("timestamp").asText()).isNotBlank();
+
+		// Dev reset endpoint is disabled by default
+		mockMvc.perform(post("/dev/reset").cookie(cookie))
+				.andExpect(status().isNotFound());
+	}
+
+	@Test
+	void devResetClearsAttemptAndCookieWhenEnabled() throws Exception {
+		FlagService mockFlags = mock(FlagService.class);
+		when(mockFlags.resolveBotCheck("dev-user-1"))
+				.thenReturn(new FlagResolution(FlagService.VARIANT_CURSOR_MOTION, FlagService.SOURCE_FLAGSMITH));
+
+		PageController devController = new PageController(
+				mockFlags,
+				sessionService,
+				imageChallengeService,
+				cursorMotionScorer,
+				new MockEnvironment(),
+				true);
+
+		MockMvc mockMvc = MockMvcBuilders.standaloneSetup(devController)
+				.setViewResolvers(new InternalResourceViewResolver("/templates/", ".html"))
+				.build();
+		Cookie cookie = new Cookie("visitor_id", "dev-user-1");
+
+		mockMvc.perform(get("/check").cookie(cookie)).andExpect(status().isOk());
+		assertThat(sessionService.getAttempt("dev-user-1")).isNotNull();
+
+		// Submit a human-like pointer trace to verify /check/cursor end-to-end
+		List<PointerSample> humanSamples = new ArrayList<>();
+		long t = 0;
+		double[] dts = {15, 20, 24, 16, 60, 21, 16, 18, 75, 25, 19, 17, 50, 29, 34, 46};
+		for (int i = 0; i < dts.length; i++) {
+			t += (long) dts[i];
+			double progress = (double) i / (dts.length - 1);
+			humanSamples.add(new PointerSample(
+					90 + 260 * progress + Math.sin(progress * Math.PI * 2) * 20,
+					170 + Math.sin(progress * Math.PI) * 50,
+					t,
+					"pointermove"));
+		}
+		String cursorPayload = new ObjectMapper().writeValueAsString(new PageController.CursorVerifyRequest(humanSamples));
+		mockMvc.perform(post("/check/cursor")
+						.cookie(cookie)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(cursorPayload))
+				.andExpect(status().isOk())
+				.andExpect(content().string(Matchers.containsString("\"passed\":true")))
+				.andExpect(content().string(Matchers.containsString("\"redirectUrl\":\"/thanks\"")));
+
+		// Revisiting /check after passing redirects to /thanks
+		mockMvc.perform(get("/check").cookie(cookie))
+				.andExpect(status().is3xxRedirection())
+				.andExpect(redirectedUrl("/thanks"));
+
+		mockMvc.perform(post("/dev/reset").cookie(cookie))
+				.andExpect(status().is3xxRedirection())
+				.andExpect(redirectedUrl("/"))
+				.andExpect(header().string(HttpHeaders.SET_COOKIE, Matchers.containsString("Max-Age=0")));
+
+		assertThat(sessionService.getAttempt("dev-user-1")).isNull();
+	}
+
+	@Test
+	void simActorCookieOnlyLogsGroundTruthAndNeverChangesPassFailDecision() throws Exception {
+		FlagService mockFlags = mock(FlagService.class);
+		when(mockFlags.resolveBotCheck("same-input-human"))
+				.thenReturn(new FlagResolution(FlagService.VARIANT_CURSOR_MOTION, FlagService.SOURCE_FLAGSMITH));
+		when(mockFlags.resolveBotCheck("same-input-bot"))
+				.thenReturn(new FlagResolution(FlagService.VARIANT_CURSOR_MOTION, FlagService.SOURCE_FLAGSMITH));
+
+		PageController controller = new PageController(
+				mockFlags,
+				sessionService,
+				imageChallengeService,
+				cursorMotionScorer,
+				new MockEnvironment(),
+				false);
+		MockMvc mockMvc = MockMvcBuilders.standaloneSetup(controller)
+				.setViewResolvers(new org.springframework.web.servlet.view.InternalResourceViewResolver("/templates/", ".html"))
+				.build();
+
+		// Identical straight-line bot input submitted twice: once with sim_actor=human, once with sim_actor=bot
+		List<PointerSample> identicalStraightTrace = new ArrayList<>();
+		for (int i = 0; i <= 20; i++) {
+			identicalStraightTrace.add(new PointerSample(100 + i * 12.0, 200.0, i * 20L, "pointermove"));
+		}
+		String identicalPayload = new ObjectMapper()
+				.writeValueAsString(new PageController.CursorVerifyRequest(identicalStraightTrace));
+
+		mockMvc.perform(get("/check").cookie(new Cookie("visitor_id", "same-input-human"), new Cookie("sim_actor", "human")))
+				.andExpect(status().isOk());
+		MvcResult humanResult = mockMvc.perform(post("/check/cursor")
+						.cookie(new Cookie("visitor_id", "same-input-human"), new Cookie("sim_actor", "human"))
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(identicalPayload))
+				.andExpect(status().isOk())
+				.andReturn();
+
+		mockMvc.perform(get("/check").cookie(new Cookie("visitor_id", "same-input-bot"), new Cookie("sim_actor", "bot")))
+				.andExpect(status().isOk());
+		MvcResult botResult = mockMvc.perform(post("/check/cursor")
+						.cookie(new Cookie("visitor_id", "same-input-bot"), new Cookie("sim_actor", "bot"))
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(identicalPayload))
+				.andExpect(status().isOk())
+				.andReturn();
+
+		ObjectMapper mapper = new ObjectMapper();
+		JsonNode humanResp = mapper.readTree(humanResult.getResponse().getContentAsString());
+		JsonNode botResp = mapper.readTree(botResult.getResponse().getContentAsString());
+		assertThat(humanResp.get("passed").asBoolean()).isFalse();
+		assertThat(botResp.get("passed").asBoolean()).isEqualTo(humanResp.get("passed").asBoolean());
+		assertThat(botResp.get("reason").asText()).isEqualTo(humanResp.get("reason").asText());
+		assertThat(botResp.get("score").asInt()).isEqualTo(humanResp.get("score").asInt());
+
+		Path logFile = tempDir.resolve("outcomes.jsonl");
+		List<JsonNode> records = Files.readAllLines(logFile).stream()
+				.map(line -> {
+					try {
+						return mapper.readTree(line);
+					} catch (Exception e) {
+						throw new RuntimeException(e);
+					}
+				})
+				.toList();
+
+		JsonNode humanLog = records.stream()
+				.filter(node -> "same-input-human".equals(node.get("visitorId").asText()))
+				.findFirst()
+				.orElseThrow();
+		assertThat(humanLog.get("outcome").asText()).isEqualTo("failed");
+		assertThat(humanLog.get("actor").asText()).isEqualTo("human");
+		assertThat(humanLog.get("correctDecision").asBoolean()).isFalse();
+
+		JsonNode botLog = records.stream()
+				.filter(node -> "same-input-bot".equals(node.get("visitorId").asText()))
+				.findFirst()
+				.orElseThrow();
+		assertThat(botLog.get("outcome").asText()).isEqualTo("failed");
+		assertThat(botLog.get("actor").asText()).isEqualTo("bot");
+		assertThat(botLog.get("correctDecision").asBoolean()).isTrue();
 	}
 
 }

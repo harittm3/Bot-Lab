@@ -5,14 +5,41 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Bot-Defense Lab</title>
     <style>
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            background: #f8fafc;
+            color: #0f172a;
+            margin: 0;
+            min-height: 100vh;
+            display: grid;
+            place-items: center;
+            padding: 1.5rem;
+        }
+        .card {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 0.75rem;
+            padding: 2rem;
+            max-width: 30rem;
+            width: 100%;
+            box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+        }
+        h1 {
+            margin-top: 0;
+            font-size: 1.6rem;
+        }
+        p {
+            color: #475569;
+            line-height: 1.55;
+        }
         .btn {
             display: inline-block;
-            padding: 0.65rem 1.25rem;
+            margin-top: 0.75rem;
+            padding: 0.7rem 1.35rem;
             background-color: #1d4ed8;
             color: #ffffff;
             text-decoration: none;
-            border-radius: 0.375rem;
-            font-family: system-ui, sans-serif;
+            border-radius: 0.5rem;
             font-weight: 600;
         }
         .btn:hover {
@@ -21,7 +48,10 @@
     </style>
 </head>
 <body>
-    <h1>Bot-Defense Lab</h1>
-    <a href="/check" class="btn">Take part</a>
+    <main class="card">
+        <h1>Bot-Defense Lab</h1>
+        <p>Help us test which human verification method works better with fewer false blocks and less friction. You get one attempt per visit.</p>
+        <a href="/check" class="btn">Take part</a>
+    </main>
 </body>
 </html>
