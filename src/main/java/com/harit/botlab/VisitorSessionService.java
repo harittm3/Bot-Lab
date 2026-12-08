@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,6 +44,7 @@ public class VisitorSessionService {
 		private final String flagSource;
 		private final long startedAtMs;
 		private final ImageChallenge imageChallenge;
+		private final AtomicBoolean thankYouReached = new AtomicBoolean(false);
 		private AttemptStatus status = AttemptStatus.PENDING;
 		private Long completedAtMs;
 		private Long durationMs;
@@ -115,6 +117,10 @@ public class VisitorSessionService {
 			this.reason = reason;
 			return true;
 		}
+
+		boolean markThankYouReached() {
+			return thankYouReached.compareAndSet(false, true);
+		}
 	}
 
 	public record OutcomeRecord(
@@ -131,14 +137,17 @@ public class VisitorSessionService {
 
 	private final ConcurrentHashMap<String, VisitorAttempt> attempts = new ConcurrentHashMap<>();
 	private final ImageChallengeService imageChallengeService;
+	private final ExperimentEvents experimentEvents;
 	private final ObjectMapper objectMapper = new ObjectMapper();
 	private final Path outcomesFile;
 	private final Object fileLock = new Object();
 
 	public VisitorSessionService(
 			ImageChallengeService imageChallengeService,
+			ExperimentEvents experimentEvents,
 			@Value("${botlab.outcomes-file:data/outcomes.jsonl}") String outcomesFile) {
 		this.imageChallengeService = imageChallengeService;
+		this.experimentEvents = experimentEvents;
 		this.outcomesFile = Path.of(outcomesFile);
 	}
 
@@ -150,7 +159,9 @@ public class VisitorSessionService {
 	}
 
 	public VisitorAttempt getOrCreatePendingAttempt(String visitorId, FlagResolution resolution) {
-		return attempts.computeIfAbsent(visitorId, id -> {
+		AtomicBoolean created = new AtomicBoolean(false);
+		VisitorAttempt attempt = attempts.computeIfAbsent(visitorId, id -> {
+			created.set(true);
 			ImageChallenge challenge = FlagService.VARIANT_IMAGE_CLICK.equals(resolution.value())
 					? imageChallengeService.createChallenge()
 					: null;
@@ -161,6 +172,10 @@ public class VisitorSessionService {
 					System.currentTimeMillis(),
 					challenge);
 		});
+		if (created.get()) {
+			experimentEvents.recordCheckStarted(visitorId, attempt.getFlagSource());
+		}
+		return attempt;
 	}
 
 	public VisitorAttempt completeAttempt(String visitorId, boolean passed, String reason) {
@@ -173,6 +188,13 @@ public class VisitorSessionService {
 			appendOutcome(attempt);
 		}
 		return attempt;
+	}
+
+	public void recordThankYouReached(String visitorId) {
+		VisitorAttempt attempt = getAttempt(visitorId);
+		if (attempt != null && attempt.isFinalized() && attempt.isPassed() && attempt.markThankYouReached()) {
+			experimentEvents.recordThankYouReached(visitorId, attempt.getFlagSource());
+		}
 	}
 
 	public void resetAttempt(String visitorId) {
@@ -190,6 +212,7 @@ public class VisitorSessionService {
 		String actor = readSimActorCookie();
 		boolean passed = attempt.isPassed();
 		Boolean correctDecision = computeCorrectDecision(actor, passed);
+		experimentEvents.recordCheckSubmitted(attempt.getVisitorId(), attempt.getFlagSource(), passed, correctDecision);
 
 		OutcomeRecord record = new OutcomeRecord(
 				attempt.getVisitorId(),

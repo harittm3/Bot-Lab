@@ -9,7 +9,7 @@ import org.springframework.stereotype.Service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.flagsmith.FlagsmithClient;
-import com.flagsmith.models.Flags;
+import com.flagsmith.models.BaseFlag;
 
 @Service
 public class FlagService {
@@ -49,22 +49,32 @@ public class FlagService {
 			return new FlagResolution(DEFAULT_CHECK, SOURCE_FALLBACK);
 		}
 		try {
-			Flags flags = flagsmithClient.getIdentityFlags(visitorId);
-			if (!flags.isFeatureEnabled(BOT_CHECK_FLAG)) {
+			BaseFlag flag = flagsmithClient.getExperimentFlag(BOT_CHECK_FLAG, visitorId);
+			if (flag == null || !Boolean.TRUE.equals(flag.getEnabled())) {
 				log.warn("Flagsmith feature '{}' is disabled; falling back to '{}'", BOT_CHECK_FLAG, DEFAULT_CHECK);
 				return new FlagResolution(DEFAULT_CHECK, SOURCE_FALLBACK);
 			}
-			String value = extractStringValue(flags.getFeatureValue(BOT_CHECK_FLAG));
-			if (VARIANT_IMAGE_CLICK.equals(value) || VARIANT_CURSOR_MOTION.equals(value)) {
-				return new FlagResolution(value, SOURCE_FLAGSMITH);
+			String mapped = mapToCheckVariant(extractStringValue(flag.getValue()));
+			if (mapped != null) {
+				return new FlagResolution(mapped, SOURCE_FLAGSMITH);
 			}
-			log.warn("Unexpected '{}' value '{}'; falling back to '{}'", BOT_CHECK_FLAG, value, DEFAULT_CHECK);
+			log.warn("Unexpected '{}' value '{}'; falling back to '{}'", BOT_CHECK_FLAG, flag.getValue(), DEFAULT_CHECK);
 			return new FlagResolution(DEFAULT_CHECK, SOURCE_FALLBACK);
 		} catch (Exception e) {
 			// Catch network, SDK, and missing-flag errors so visitors are never blocked by Flagsmith outages
 			log.warn("Flagsmith lookup failed for visitor '{}'; falling back to '{}'", visitorId, DEFAULT_CHECK, e);
 			return new FlagResolution(DEFAULT_CHECK, SOURCE_FALLBACK);
 		}
+	}
+
+	private String mapToCheckVariant(String value) {
+		if (VARIANT_IMAGE_CLICK.equals(value)) {
+			return VARIANT_IMAGE_CLICK;
+		}
+		if (VARIANT_CURSOR_MOTION.equals(value)) {
+			return VARIANT_CURSOR_MOTION;
+		}
+		return null;
 	}
 
 	private String extractStringValue(Object rawValue) {

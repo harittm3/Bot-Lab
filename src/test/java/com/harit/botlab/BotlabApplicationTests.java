@@ -1,7 +1,14 @@
 package com.harit.botlab;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -36,6 +43,7 @@ import org.springframework.web.servlet.view.InternalResourceViewResolver;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.flagsmith.FlagsmithClient;
+import com.flagsmith.models.BaseFlag;
 import com.flagsmith.models.Flags;
 import com.harit.botlab.CursorMotionScorer.PointerSample;
 import com.harit.botlab.CursorMotionScorer.ScorerResult;
@@ -120,10 +128,10 @@ class BotlabApplicationTests {
 				]
 				""";
 		JsonNode node = new ObjectMapper().readTree(apiJson);
-		Flags flags = Flags.fromApiFlags(node, null, null);
+		BaseFlag flag = Flags.fromApiFlags(node, null, null).getFlag(FlagService.BOT_CHECK_FLAG);
 
 		FlagsmithClient mockClient = mock(FlagsmithClient.class);
-		when(mockClient.getIdentityFlags("abc-123")).thenReturn(flags);
+		when(mockClient.getExperimentFlag(FlagService.BOT_CHECK_FLAG, "abc-123")).thenReturn(flag);
 
 		FlagService flagService = new FlagService(mockClient, "ser.dummy-for-test");
 		PageController controller = new PageController(
@@ -141,12 +149,20 @@ class BotlabApplicationTests {
 		assertThat(model.getAttribute("visitorId")).isEqualTo("abc-123");
 		assertThat(model.getAttribute("checkType")).isEqualTo("cursor_motion");
 		assertThat(model.getAttribute("source")).isEqualTo(FlagService.SOURCE_FLAGSMITH);
+
+		// Refreshing /check for the same visitorId must reuse the assigned attempt without re-evaluating Flagsmith
+		ConcurrentModel refreshModel = new ConcurrentModel();
+		String refreshView = controller.check("abc-123", new MockHttpServletResponse(), refreshModel);
+		assertThat(refreshView).isEqualTo("check");
+		assertThat(refreshModel.getAttribute("checkType")).isEqualTo("cursor_motion");
+		verify(mockClient, times(1)).getExperimentFlag(FlagService.BOT_CHECK_FLAG, "abc-123");
 	}
 
 	@Test
 	void flagServiceFallsBackGracefullyOnFailureOrNullValue() throws Exception {
 		FlagsmithClient mockClient = mock(FlagsmithClient.class);
-		when(mockClient.getIdentityFlags("err-1")).thenThrow(new RuntimeException("network down"));
+		when(mockClient.getExperimentFlag(FlagService.BOT_CHECK_FLAG, "err-1"))
+				.thenThrow(new RuntimeException("network down"));
 
 		FlagService errorService = new FlagService(mockClient, "ser.dummy-for-test");
 		FlagResolution errorResolution = errorService.resolveBotCheck("err-1");
@@ -163,11 +179,46 @@ class BotlabApplicationTests {
 				]
 				""";
 		JsonNode node = new ObjectMapper().readTree(nullValueJson);
-		Flags flags = Flags.fromApiFlags(node, null, null);
-		when(mockClient.getIdentityFlags("null-1")).thenReturn(flags);
+		BaseFlag nullFlag = Flags.fromApiFlags(node, null, null).getFlag(FlagService.BOT_CHECK_FLAG);
+		when(mockClient.getExperimentFlag(FlagService.BOT_CHECK_FLAG, "null-1")).thenReturn(nullFlag);
 
 		FlagResolution nullResolution = errorService.resolveBotCheck("null-1");
 		assertThat(nullResolution).isEqualTo(new FlagResolution("image_click", FlagService.SOURCE_FALLBACK));
+	}
+
+	@Test
+	void flagServiceSameVisitorGetsSameValueAndBlankKeyFallsBack() throws Exception {
+		String cursorJson = """
+				[
+				  {
+				    "feature": { "id": 1, "name": "bot_check", "type": "MULTIVARIATE" },
+				    "enabled": true,
+				    "feature_state_value": "cursor_motion",
+				    "variant": "cursor_motion"
+				  }
+				]
+				""";
+		BaseFlag cursorFlag = Flags.fromApiFlags(new ObjectMapper().readTree(cursorJson), null, null)
+				.getFlag(FlagService.BOT_CHECK_FLAG);
+
+		FlagsmithClient mockClient = mock(FlagsmithClient.class);
+		when(mockClient.getExperimentFlag(FlagService.BOT_CHECK_FLAG, "sticky-visitor")).thenReturn(cursorFlag);
+
+		FlagService configuredService = new FlagService(mockClient, "ser.dummy-for-test");
+		FlagResolution first = configuredService.resolveBotCheck("sticky-visitor");
+		FlagResolution second = configuredService.resolveBotCheck("sticky-visitor");
+		assertThat(first).isEqualTo(new FlagResolution(FlagService.VARIANT_CURSOR_MOTION, FlagService.SOURCE_FLAGSMITH));
+		assertThat(second).isEqualTo(first);
+
+		FlagService blankKeyService = new FlagService(mockClient, "   ");
+		FlagResolution blankFallback = blankKeyService.resolveBotCheck("sticky-visitor");
+		assertThat(blankFallback).isEqualTo(new FlagResolution(FlagService.VARIANT_IMAGE_CLICK, FlagService.SOURCE_FALLBACK));
+		verify(mockClient, times(2)).getExperimentFlag(FlagService.BOT_CHECK_FLAG, "sticky-visitor");
+
+		FlagsmithClient untouchedClient = mock(FlagsmithClient.class);
+		assertThat(new FlagService(untouchedClient, "").resolveBotCheck("any-visitor"))
+				.isEqualTo(new FlagResolution(FlagService.VARIANT_IMAGE_CLICK, FlagService.SOURCE_FALLBACK));
+		verifyNoInteractions(untouchedClient);
 	}
 
 	@Test
@@ -423,6 +474,182 @@ class BotlabApplicationTests {
 		assertThat(botLog.get("outcome").asText()).isEqualTo("failed");
 		assertThat(botLog.get("actor").asText()).isEqualTo("bot");
 		assertThat(botLog.get("correctDecision").asBoolean()).isTrue();
+	}
+
+	@Test
+	void experimentEventsSentOnceWithRightNameAndVisitorIdForCorrectDecisions() throws Exception {
+		FlagsmithClient mockClient = mock(FlagsmithClient.class);
+		FlagService mockFlags = mock(FlagService.class);
+		when(mockFlags.resolveBotCheck("exp-human-pass"))
+				.thenReturn(new FlagResolution(FlagService.VARIANT_IMAGE_CLICK, FlagService.SOURCE_FLAGSMITH));
+		when(mockFlags.resolveBotCheck("exp-bot-fail"))
+				.thenReturn(new FlagResolution(FlagService.VARIANT_CURSOR_MOTION, FlagService.SOURCE_FLAGSMITH));
+
+		VisitorSessionService isolatedSessions = new VisitorSessionService(
+				imageChallengeService,
+				new ExperimentEvents(mockClient),
+				tempDir.resolve("exp-events-outcomes.jsonl").toString());
+		PageController controller = new PageController(
+				mockFlags,
+				isolatedSessions,
+				imageChallengeService,
+				cursorMotionScorer,
+				new MockEnvironment(),
+				false);
+		MockMvc mockMvc = MockMvcBuilders.standaloneSetup(controller)
+				.setViewResolvers(new InternalResourceViewResolver("/templates/", ".html"))
+				.build();
+
+		// 1. Human passes image_click -> check_started, check_passed, correct_decision, thank_you_reached (each once)
+		Cookie humanVisitor = new Cookie("visitor_id", "exp-human-pass");
+		Cookie humanActor = new Cookie("sim_actor", "human");
+		mockMvc.perform(get("/check").cookie(humanVisitor, humanActor)).andExpect(status().isOk());
+		mockMvc.perform(get("/check").cookie(humanVisitor, humanActor)).andExpect(status().isOk());
+
+		ImageChallenge challenge = isolatedSessions.getAttempt("exp-human-pass").getImageChallenge();
+		List<Integer> targetSlots = challenge.tiles().stream()
+				.filter(tile -> challenge.targetCategory().equals(tile.category()))
+				.map(Tile::slot)
+				.toList();
+		String passPayload = new ObjectMapper().writeValueAsString(new PageController.ImageVerifyRequest(targetSlots));
+		mockMvc.perform(post("/check/image")
+						.cookie(humanVisitor, humanActor)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(passPayload))
+				.andExpect(status().isOk());
+		mockMvc.perform(post("/check/image")
+						.cookie(humanVisitor, humanActor)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(passPayload))
+				.andExpect(status().isOk());
+
+		mockMvc.perform(get("/thanks").cookie(humanVisitor, humanActor)).andExpect(status().isOk());
+		mockMvc.perform(get("/thanks").cookie(humanVisitor, humanActor)).andExpect(status().isOk());
+
+		verify(mockClient, times(1)).trackEvent("check_started", "exp-human-pass");
+		verify(mockClient, times(1)).trackEvent("check_passed", "exp-human-pass");
+		verify(mockClient, times(1)).trackEvent("correct_decision", "exp-human-pass");
+		verify(mockClient, times(1)).trackEvent("thank_you_reached", "exp-human-pass");
+		verify(mockClient, never()).trackEvent("check_failed", "exp-human-pass");
+
+		// 2. Bot blocked on cursor_motion -> check_started, check_failed, correct_decision (no check_passed / thank_you_reached)
+		Cookie botVisitor = new Cookie("visitor_id", "exp-bot-fail");
+		Cookie botActor = new Cookie("sim_actor", "bot");
+		mockMvc.perform(get("/check").cookie(botVisitor, botActor)).andExpect(status().isOk());
+
+		List<PointerSample> straightTrace = new ArrayList<>();
+		for (int i = 0; i <= 20; i++) {
+			straightTrace.add(new PointerSample(100 + i * 12.0, 200.0, i * 20L, "pointermove"));
+		}
+		String botPayload = new ObjectMapper().writeValueAsString(new PageController.CursorVerifyRequest(straightTrace));
+		mockMvc.perform(post("/check/cursor")
+						.cookie(botVisitor, botActor)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(botPayload))
+				.andExpect(status().isOk());
+		mockMvc.perform(get("/thanks").cookie(botVisitor, botActor)).andExpect(status().isOk());
+
+		verify(mockClient, times(1)).trackEvent("check_started", "exp-bot-fail");
+		verify(mockClient, times(1)).trackEvent("check_failed", "exp-bot-fail");
+		verify(mockClient, times(1)).trackEvent("correct_decision", "exp-bot-fail");
+		verify(mockClient, never()).trackEvent("check_passed", "exp-bot-fail");
+		verify(mockClient, never()).trackEvent("thank_you_reached", "exp-bot-fail");
+		verifyNoMoreInteractions(mockClient);
+	}
+
+	@Test
+	void experimentEventsOmitCorrectDecisionWhenWrongAndSendNothingForFallbackOrFailure() throws Exception {
+		FlagsmithClient mockClient = mock(FlagsmithClient.class);
+		FlagService mockFlags = mock(FlagService.class);
+		when(mockFlags.resolveBotCheck("exp-bot-pass"))
+				.thenReturn(new FlagResolution(FlagService.VARIANT_IMAGE_CLICK, FlagService.SOURCE_FLAGSMITH));
+		when(mockFlags.resolveBotCheck("exp-human-fail"))
+				.thenReturn(new FlagResolution(FlagService.VARIANT_IMAGE_CLICK, FlagService.SOURCE_FLAGSMITH));
+		when(mockFlags.resolveBotCheck("exp-fallback"))
+				.thenReturn(new FlagResolution(FlagService.VARIANT_IMAGE_CLICK, FlagService.SOURCE_FALLBACK));
+
+		VisitorSessionService isolatedSessions = new VisitorSessionService(
+				imageChallengeService,
+				new ExperimentEvents(mockClient),
+				tempDir.resolve("exp-events-wrong-fallback.jsonl").toString());
+		PageController controller = new PageController(
+				mockFlags,
+				isolatedSessions,
+				imageChallengeService,
+				cursorMotionScorer,
+				new MockEnvironment(),
+				false);
+		MockMvc mockMvc = MockMvcBuilders.standaloneSetup(controller)
+				.setViewResolvers(new InternalResourceViewResolver("/templates/", ".html"))
+				.build();
+
+		ObjectMapper mapper = new ObjectMapper();
+
+		// Bot passes image_click -> wrong decision: check_started, check_passed, thank_you_reached sent; correct_decision NOT sent
+		Cookie botVisitor = new Cookie("visitor_id", "exp-bot-pass");
+		Cookie botActor = new Cookie("sim_actor", "bot");
+		mockMvc.perform(get("/check").cookie(botVisitor, botActor)).andExpect(status().isOk());
+		ImageChallenge botChallenge = isolatedSessions.getAttempt("exp-bot-pass").getImageChallenge();
+		List<Integer> botTargetSlots = botChallenge.tiles().stream()
+				.filter(tile -> botChallenge.targetCategory().equals(tile.category()))
+				.map(Tile::slot)
+				.toList();
+		mockMvc.perform(post("/check/image")
+						.cookie(botVisitor, botActor)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(mapper.writeValueAsString(new PageController.ImageVerifyRequest(botTargetSlots))))
+				.andExpect(status().isOk());
+		mockMvc.perform(get("/thanks").cookie(botVisitor, botActor)).andExpect(status().isOk());
+
+		verify(mockClient, times(1)).trackEvent("check_started", "exp-bot-pass");
+		verify(mockClient, times(1)).trackEvent("check_passed", "exp-bot-pass");
+		verify(mockClient, times(1)).trackEvent("thank_you_reached", "exp-bot-pass");
+		verify(mockClient, never()).trackEvent("correct_decision", "exp-bot-pass");
+
+		// Human fails image_click -> wrong decision: check_started, check_failed sent; correct_decision NOT sent
+		Cookie humanVisitor = new Cookie("visitor_id", "exp-human-fail");
+		Cookie humanActor = new Cookie("sim_actor", "human");
+		mockMvc.perform(get("/check").cookie(humanVisitor, humanActor)).andExpect(status().isOk());
+		mockMvc.perform(post("/check/image")
+						.cookie(humanVisitor, humanActor)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(mapper.writeValueAsString(new PageController.ImageVerifyRequest(List.of()))))
+				.andExpect(status().isOk());
+
+		verify(mockClient, times(1)).trackEvent("check_started", "exp-human-fail");
+		verify(mockClient, times(1)).trackEvent("check_failed", "exp-human-fail");
+		verify(mockClient, never()).trackEvent("correct_decision", "exp-human-fail");
+
+		// Fallback visitor -> nothing sent to Flagsmith
+		Cookie fallbackVisitor = new Cookie("visitor_id", "exp-fallback");
+		mockMvc.perform(get("/check").cookie(fallbackVisitor, humanActor)).andExpect(status().isOk());
+		ImageChallenge fallbackChallenge = isolatedSessions.getAttempt("exp-fallback").getImageChallenge();
+		List<Integer> fallbackTargets = fallbackChallenge.tiles().stream()
+				.filter(tile -> fallbackChallenge.targetCategory().equals(tile.category()))
+				.map(Tile::slot)
+				.toList();
+		mockMvc.perform(post("/check/image")
+						.cookie(fallbackVisitor, humanActor)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(mapper.writeValueAsString(new PageController.ImageVerifyRequest(fallbackTargets))))
+				.andExpect(status().isOk());
+		mockMvc.perform(get("/thanks").cookie(fallbackVisitor, humanActor)).andExpect(status().isOk());
+
+		verify(mockClient, never()).trackEvent(anyString(), org.mockito.ArgumentMatchers.eq("exp-fallback"));
+		verifyNoMoreInteractions(mockClient);
+
+		// Failure inside trackEvent must never break visitor requests
+		FlagsmithClient failingClient = mock(FlagsmithClient.class);
+		doThrow(new RuntimeException("events endpoint down"))
+				.when(failingClient).trackEvent(anyString(), anyString());
+		ExperimentEvents resilientEvents = new ExperimentEvents(failingClient);
+		resilientEvents.recordCheckStarted("err-visitor", FlagService.SOURCE_FLAGSMITH);
+		resilientEvents.recordCheckSubmitted("err-visitor", FlagService.SOURCE_FLAGSMITH, true, true);
+		resilientEvents.recordThankYouReached("err-visitor", FlagService.SOURCE_FLAGSMITH);
+		verify(failingClient, times(1)).trackEvent("check_started", "err-visitor");
+		verify(failingClient, times(1)).trackEvent("check_passed", "err-visitor");
+		verify(failingClient, times(1)).trackEvent("correct_decision", "err-visitor");
+		verify(failingClient, times(1)).trackEvent("thank_you_reached", "err-visitor");
 	}
 
 }

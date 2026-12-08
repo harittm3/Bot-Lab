@@ -201,6 +201,7 @@ public class PageController {
 	public String thanks(
 			@CookieValue(name = VISITOR_COOKIE, required = false) String visitorId,
 			Model model) {
+		sessionService.recordThankYouReached(visitorId);
 		populateOutcomeModel(visitorId, model);
 		return "thanks";
 	}
