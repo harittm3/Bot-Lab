@@ -45,7 +45,17 @@
 
     if (checkType === "image_click") {
         const selectedSlots = new Set();
+        const countEl = document.getElementById("selected-count");
         const tiles = document.querySelectorAll(".tile-btn");
+
+        function updateSelectionCount() {
+            if (countEl) {
+                countEl.textContent = selectedSlots.size === 1
+                    ? "1 tile selected"
+                    : selectedSlots.size + " tiles selected";
+            }
+        }
+
         tiles.forEach((btn) => {
             btn.addEventListener("click", () => {
                 const slot = Number(btn.dataset.slot);
@@ -58,6 +68,7 @@
                     btn.classList.add("selected");
                     btn.setAttribute("aria-pressed", "true");
                 }
+                updateSelectionCount();
             });
         });
 
@@ -70,8 +81,12 @@
     } else if (checkType === "cursor_motion") {
         const MAX_SAMPLES = 500;
         const samples = [];
+        const motionZone = document.getElementById("motion-zone");
 
         function recordPointerEvent(event) {
+            if (samples.length === 0 && motionZone) {
+                motionZone.classList.add("is-active");
+            }
             if (samples.length >= MAX_SAMPLES) {
                 return;
             }

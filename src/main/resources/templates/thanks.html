@@ -4,64 +4,46 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Bot-Defense Lab - Thanks</title>
-    <style>
-        body {
-            font-family: system-ui, -apple-system, sans-serif;
-            background: #f8fafc;
-            color: #0f172a;
-            margin: 0;
-            min-height: 100vh;
-            display: grid;
-            place-items: center;
-            padding: 1.5rem;
-        }
-        .card {
-            background: #ffffff;
-            border: 1px solid #bbf7d0;
-            border-radius: 0.75rem;
-            padding: 2rem;
-            max-width: 28rem;
-            width: 100%;
-            box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
-        }
-        h1 { margin-top: 0; color: #15803d; }
-        .meta { color: #475569; font-size: 0.92rem; }
-        .actions { display: flex; gap: 0.75rem; align-items: center; margin-top: 1.25rem; flex-wrap: wrap; }
-        .btn-link {
-            display: inline-block;
-            padding: 0.6rem 1.1rem;
-            border-radius: 0.5rem;
-            background: #1d4ed8;
-            color: #ffffff;
-            text-decoration: none;
-            font-weight: 600;
-        }
-        .btn-dev {
-            padding: 0.6rem 1rem;
-            border: 1px solid #cbd5e1;
-            border-radius: 0.5rem;
-            background: #f1f5f9;
-            color: #0f172a;
-            cursor: pointer;
-            font-weight: 600;
-        }
-    </style>
+    <link rel="stylesheet" href="/css/app.css">
 </head>
 <body>
-    <main class="card">
-        <h1>Thanks for taking part</h1>
-        <p>Verification passed. You are cleared to proceed.</p>
-        <p class="meta" th:if="${checkType != null}">
-            Check: <strong th:text="${checkType}">image_click</strong>
-            · Time: <strong th:text="${durationMs}">0</strong> ms
-            · Reason: <code th:text="${reason}">matched_all_targets</code>
-        </p>
-        <div class="actions">
-            <a href="/" class="btn-link">Back to home</a>
-            <form th:if="${devResetEnabled}" action="/dev/reset" method="post">
-                <button type="submit" class="btn-dev">Reset attempt (dev)</button>
-            </form>
-        </div>
+    <header class="topbar">
+        <a href="/" class="brand">
+            <span class="brand-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                </svg>
+            </span>
+            <span>Bot-Defense Lab</span>
+        </a>
+        <span class="topbar-tag">Check Complete</span>
+    </header>
+
+    <main class="page-main">
+        <section class="card card-success">
+            <div class="status-icon status-icon-success" aria-hidden="true">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12"/>
+                </svg>
+            </div>
+            <h1 class="title-success">Thanks for taking part</h1>
+            <p class="lead">Verification passed. You are cleared to proceed.</p>
+            <div class="outcome-details" th:if="${checkType != null}">
+                <span>Check: <strong th:text="${checkType}">image_click</strong></span>
+                <span>Time: <strong th:text="${durationMs}">0</strong> ms</span>
+                <span>Reason: <code th:text="${reason}">matched_all_targets</code></span>
+            </div>
+            <div class="actions">
+                <a href="/" class="btn">Back to home</a>
+                <form th:if="${devResetEnabled}" action="/dev/reset" method="post">
+                    <button type="submit" class="btn-secondary">Reset attempt (dev)</button>
+                </form>
+            </div>
+        </section>
     </main>
+
+    <footer class="page-footer">
+        Bot-Defense Lab · Experiment outcome recorded
+    </footer>
 </body>
 </html>

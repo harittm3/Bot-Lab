@@ -4,54 +4,69 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Bot-Defense Lab</title>
-    <style>
-        body {
-            font-family: system-ui, -apple-system, sans-serif;
-            background: #f8fafc;
-            color: #0f172a;
-            margin: 0;
-            min-height: 100vh;
-            display: grid;
-            place-items: center;
-            padding: 1.5rem;
-        }
-        .card {
-            background: #ffffff;
-            border: 1px solid #e2e8f0;
-            border-radius: 0.75rem;
-            padding: 2rem;
-            max-width: 30rem;
-            width: 100%;
-            box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
-        }
-        h1 {
-            margin-top: 0;
-            font-size: 1.6rem;
-        }
-        p {
-            color: #475569;
-            line-height: 1.55;
-        }
-        .btn {
-            display: inline-block;
-            margin-top: 0.75rem;
-            padding: 0.7rem 1.35rem;
-            background-color: #1d4ed8;
-            color: #ffffff;
-            text-decoration: none;
-            border-radius: 0.5rem;
-            font-weight: 600;
-        }
-        .btn:hover {
-            background-color: #1e40af;
-        }
-    </style>
+    <link rel="stylesheet" href="/css/app.css">
 </head>
 <body>
-    <main class="card">
-        <h1>Bot-Defense Lab</h1>
-        <p>Help us test which human verification method works better with fewer false blocks and less friction. You get one attempt per visit.</p>
-        <a href="/check" class="btn">Take part</a>
+    <header class="topbar">
+        <a href="/" class="brand">
+            <span class="brand-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                </svg>
+            </span>
+            <span>Bot-Defense Lab</span>
+        </a>
+        <span class="topbar-tag">A/B Verification Study</span>
+    </header>
+
+    <main class="page-main">
+        <section class="card card-wide">
+            <div class="eyebrow">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                </svg>
+                Human vs. Bot Check
+            </div>
+            <h1>Bot-Defense Lab</h1>
+            <p class="lead">Help us evaluate which human verification method stops automated bots accurately with fewer false blocks and less friction.</p>
+
+            <div class="feature-grid">
+                <div class="feature-box">
+                    <h2 class="feature-title">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="3" y="3" width="7" height="7" rx="1"/>
+                            <rect x="14" y="3" width="7" height="7" rx="1"/>
+                            <rect x="3" y="14" width="7" height="7" rx="1"/>
+                            <rect x="14" y="14" width="7" height="7" rx="1"/>
+                        </svg>
+                        Image Selection
+                    </h2>
+                    <p class="feature-desc">Select matching visual tiles inside a quick 3×3 grid.</p>
+                </div>
+                <div class="feature-box feature-box-cyan">
+                    <h2 class="feature-title">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z"/>
+                            <path d="M13 13l6 6"/>
+                        </svg>
+                        Cursor Motion
+                    </h2>
+                    <p class="feature-desc">Passive pointer movement check—no puzzle required.</p>
+                </div>
+            </div>
+
+            <div class="home-cta">
+                <a href="/check" class="btn">Take part</a>
+                <div class="pill-row">
+                    <span class="pill">One attempt per visit</span>
+                    <span class="pill">Takes ~5 seconds</span>
+                </div>
+            </div>
+        </section>
     </main>
+
+    <footer class="page-footer">
+        Bot-Defense Lab · One verification method is assigned automatically per visitor
+    </footer>
 </body>
 </html>
