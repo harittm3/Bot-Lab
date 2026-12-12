@@ -10,8 +10,8 @@ Landing page introducing the two checks and sending visitors into the test.
 ![Image check](docs/screenshots/image-check.png)
 Image check showing nine shuffled SVG tiles served by slot index.
 
-![Cursor check](docs/screenshots/cursor-check.png)
-Passive cursor-motion check that scores pointer events before Continue is clicked.
+![Thanks page](docs/screenshots/thanks.png)
+Success outcome shown when a visitor passes the check.
 
 ![Blocked page](docs/screenshots/blocked.png)
 Blocked outcome shown when a visitor fails their single allowed attempt.
