@@ -1,0 +1,12 @@
+target/
+simulation/
+data/
+.git/
+.mvn/
+.vscode/
+.idea/
+.env
+.env.*
+*.md
+Dockerfile
+.dockerignore
